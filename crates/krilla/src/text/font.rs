@@ -103,8 +103,22 @@ impl StandardFont {
 /// about the font.
 ///
 /// Cloning and hashing this type is cheap.
-#[derive(Clone, Hash, Eq, PartialEq)]
-pub struct Font(Arc<Prehashed<Repr>>);
+#[derive(Clone, Eq, PartialEq)]
+pub struct Font {
+    inner: Arc<Prehashed<Repr>>,
+    force_type3: bool,
+}
+
+impl Hash for Font {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.inner.hash(state);
+        // Keep default font hashes (and subset names) stable while separating
+        // Type 3 instances in font and resource caches.
+        if self.force_type3 {
+            true.hash(state);
+        }
+    }
+}
 
 impl Font {
     /// Create a new font from some data. If you want to create a variable font at a specific
@@ -175,20 +189,45 @@ impl Font {
             },
         );
 
-        Some(Font(Arc::new(Prehashed::new(Repr {
-            font_data: data,
-            font_ref_yoke,
-            font_info,
-        }))))
+        Some(Font {
+            inner: Arc::new(Prehashed::new(Repr {
+                font_data: data,
+                font_ref_yoke,
+                font_info,
+            })),
+            force_type3: false,
+        })
+    }
+
+    /// Convert this font's TrueType and CFF outline glyphs to Type 3 fonts instead of embedding
+    /// their font programs. Defaults to `false`.
+    ///
+    /// Filled glyphs inherit the current color, including grayscale, RGB, CMYK,
+    /// and Separation colors, and retain their Unicode mappings. Color glyphs
+    /// keep their existing rendering behavior. Font hinting is not preserved.
+    ///
+    /// Gradients, patterns, and stroked text are drawn as paths because support
+    /// for these paints on Type 3 text varies between PDF viewers. Those paths
+    /// do not retain text selection or search. Explicitly outlined text is unaffected.
+    ///
+    /// The setting belongs to the returned font. Other clones keep their existing
+    /// setting, so the same font data can use both embedding modes in one document.
+    pub fn with_type3(mut self, enabled: bool) -> Self {
+        self.force_type3 = enabled;
+        self
+    }
+
+    pub(crate) fn force_type3(&self) -> bool {
+        self.force_type3
     }
 
     pub(crate) fn postscript_name(&self) -> Option<&str> {
-        self.0.font_info.postscript_name.as_deref()
+        self.inner.font_info.postscript_name.as_deref()
     }
 
     #[cfg(feature = "raster-images")]
     pub(crate) fn is_apple_color_emoji(&self) -> bool {
-        self.0.font_info.is_apple_color_emoji
+        self.inner.font_info.is_apple_color_emoji
     }
 
     /// Return the index of the font.
@@ -197,77 +236,77 @@ impl Font {
     }
 
     pub(crate) fn font_info(&self) -> Arc<FontInfo> {
-        self.0.font_info.clone()
+        self.inner.font_info.clone()
     }
 
     pub(crate) fn variation_coordinates(&self) -> &[(Tag, FiniteF32)] {
-        &self.0.font_info.var_coords
+        &self.inner.font_info.var_coords
     }
 
     pub(crate) fn cap_height(&self) -> Option<f32> {
-        self.0.font_info.cap_height.map(|n| n.get())
+        self.inner.font_info.cap_height.map(|n| n.get())
     }
 
     pub(crate) fn ascent(&self) -> f32 {
-        self.0.font_info.ascent.get()
+        self.inner.font_info.ascent.get()
     }
 
     pub(crate) fn weight(&self) -> f32 {
-        self.0.font_info.weight.get()
+        self.inner.font_info.weight.get()
     }
 
     pub(crate) fn stretch(&self) -> f32 {
-        self.0.font_info.stretch.get()
+        self.inner.font_info.stretch.get()
     }
 
     pub(crate) fn descent(&self) -> f32 {
-        self.0.font_info.descent.get()
+        self.inner.font_info.descent.get()
     }
 
     pub(crate) fn num_glyphs(&self) -> u32 {
-        self.0.font_info.num_glyphs
+        self.inner.font_info.num_glyphs
     }
 
     pub(crate) fn is_monospaced(&self) -> bool {
-        self.0.font_info.is_monospaced
+        self.inner.font_info.is_monospaced
     }
 
     pub(crate) fn italic_angle(&self) -> f32 {
-        self.0.font_info.italic_angle.get()
+        self.inner.font_info.italic_angle.get()
     }
 
     /// The units per em of the font.
     pub fn units_per_em(&self) -> f32 {
-        self.0.font_info.units_per_em as f32
+        self.inner.font_info.units_per_em as f32
     }
 
     pub(crate) fn bbox(&self) -> Rect {
-        self.0.font_info.global_bbox
+        self.inner.font_info.global_bbox
     }
 
     pub(crate) fn location_ref(&self) -> LocationRef<'_> {
-        (&self.0.font_info.location).into()
+        (&self.inner.font_info.location).into()
     }
 
     pub(crate) fn font_ref(&self) -> &FontRef<'_> {
-        &self.0.font_ref_yoke.get().font_ref
+        &self.inner.font_ref_yoke.get().font_ref
     }
 
     #[cfg(feature = "simple-text")]
     pub(crate) fn shaper(&self) -> &Shaper<'_> {
-        &self.0.font_ref_yoke.get().shaper
+        &self.inner.font_ref_yoke.get().shaper
     }
 
     pub(crate) fn glyph_metrics(&self) -> &GlyphMetrics<'_> {
-        &self.0.font_ref_yoke.get().glyph_metrics
+        &self.inner.font_ref_yoke.get().glyph_metrics
     }
 
     pub(crate) fn outline_glyphs(&self) -> &OutlineGlyphCollection<'_> {
-        &self.0.font_ref_yoke.get().outline_glyphs
+        &self.inner.font_ref_yoke.get().outline_glyphs
     }
 
     pub(crate) fn font_data(&self) -> Data {
-        self.0.font_data.clone()
+        self.inner.font_data.clone()
     }
 
     #[inline]
@@ -306,6 +345,7 @@ impl Debug for Font {
         f.debug_struct("Font")
             .field("postscript_name", &self.postscript_name())
             .field("index", &self.index())
+            .field("force_type3", &self.force_type3)
             .finish_non_exhaustive()
     }
 }
@@ -329,7 +369,7 @@ impl Deref for YokeData {
 
 /// `FontInfo` holds basic information about the font which is necessary
 /// to distinguish a `Font` object from others. The `Hash` implementation
-/// of the `Font` struct solely depends on its `FontInfo` object. The reason
+/// of the underlying font data depends on its `FontInfo` object. The reason
 /// we do this is to avoid hashing the whole font, which can be dozens of megabytes.
 /// Instead, we parse the most basic information as well as additional distinguishing
 /// information, such as the font name and the checksum, and has this instead.

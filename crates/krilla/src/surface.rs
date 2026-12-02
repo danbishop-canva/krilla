@@ -324,7 +324,15 @@ impl<'a> Surface<'a> {
         outlined: bool,
     ) {
         let context_color = self.context_color();
-        if outlined {
+        // Type 3 text rendering modes and complex paints are inconsistent across
+        // viewers. Keep their appearance by drawing these runs directly as paths.
+        let type3_needs_paths = font.force_type3()
+            && (self.stroke.is_some()
+                || self
+                    .fill
+                    .as_ref()
+                    .is_some_and(|fill| !matches!(&fill.paint.0, InnerPaint::Color(_))));
+        if outlined || type3_needs_paths {
             self.outline_glyphs(glyphs, context_color, start, font, font_size);
         } else {
             match (self.fill.as_ref(), self.stroke.as_ref()) {
