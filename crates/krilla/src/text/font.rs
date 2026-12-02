@@ -98,6 +98,31 @@ impl StandardFont {
     }
 }
 
+/// How to handle a font whose `OS/2.fsType & 0xF == 2` indicates restricted embedding.
+///
+/// This only controls how krilla writes font data. It does not determine whether
+/// your font license permits embedding or converting glyph outlines.
+#[derive(Debug, Copy, Clone, Default, Eq, PartialEq, Hash)]
+pub enum RestrictedFontPolicy {
+    /// Follow the configured validators. Native embedding is allowed without a
+    /// validator. With PDF/A or PDF/UA validation, it produces a
+    /// [`ValidationError::RestrictedLicense`]. Relaxed export reports that
+    /// violation and omits the affected conformance identification.
+    ///
+    /// [`ValidationError::RestrictedLicense`]: crate::configure::ValidationError::RestrictedLicense
+    #[default]
+    FollowValidation,
+    /// Fail if krilla would embed the restricted font's native program, even
+    /// without a validator or when using [`Document::finish_relaxed`]. Loading
+    /// the font, leaving it unused, and drawing its outlines are still allowed.
+    ///
+    /// [`Document::finish_relaxed`]: crate::Document::finish_relaxed
+    RejectNativeEmbedding,
+    /// Convert restricted fonts' outline glyphs to Type 3, independently of the
+    /// configured validators. See [`Font::with_type3`] for rendering behavior.
+    ConvertToType3,
+}
+
 /// An OpenType font. Can be a TrueType, OpenType font or a TrueType collection.
 /// It holds a reference to the underlying data as well as some basic information
 /// about the font.
@@ -107,6 +132,7 @@ impl StandardFont {
 pub struct Font {
     inner: Arc<Prehashed<Repr>>,
     force_type3: bool,
+    restricted_font_policy: RestrictedFontPolicy,
 }
 
 impl Hash for Font {
@@ -116,6 +142,9 @@ impl Hash for Font {
         // Type 3 instances in font and resource caches.
         if self.force_type3 {
             true.hash(state);
+        }
+        if self.restricted_font_policy != RestrictedFontPolicy::FollowValidation {
+            self.restricted_font_policy.hash(state);
         }
     }
 }
@@ -196,6 +225,7 @@ impl Font {
                 font_info,
             })),
             force_type3: false,
+            restricted_font_policy: RestrictedFontPolicy::default(),
         })
     }
 
@@ -208,7 +238,9 @@ impl Font {
     ///
     /// Gradients, patterns, and stroked text are drawn as paths because support
     /// for these paints on Type 3 text varies between PDF viewers. Those paths
-    /// do not retain text selection or search. Explicitly outlined text is unaffected.
+    /// carry replacement text through `ActualText`. Search and selection require
+    /// a viewer that supports `ActualText` on graphics; Poppler does not.
+    /// Explicitly outlined text is unaffected.
     ///
     /// The setting belongs to the returned font. Other clones keep their existing
     /// setting, so the same font data can use both embedding modes in one document.
@@ -217,17 +249,31 @@ impl Font {
         self
     }
 
+    /// Set the policy for native embedding of restricted fonts.
+    ///
+    /// Defaults to [`RestrictedFontPolicy::FollowValidation`]. The policy belongs
+    /// to the returned font; other clones keep their existing policy. An explicit
+    /// [`Self::with_type3(true)`](Self::with_type3) still converts all outline
+    /// glyphs, regardless of this policy, so no native embedding is attempted.
+    pub fn with_restricted_font_policy(mut self, policy: RestrictedFontPolicy) -> Self {
+        self.restricted_font_policy = policy;
+        self
+    }
+
     /// Enable Type 3 conversion if this font has restricted embedding permissions.
     ///
     /// This uses the same `OS/2.fsType & 0xF == 2` check as font embedding
-    /// validation. Other permission flags, or a missing `OS/2` table, leave the
-    /// current setting unchanged, including an explicit [`Self::with_type3`] override.
+    /// validation. Equivalent to setting [`RestrictedFontPolicy::ConvertToType3`].
+    /// Other permission flags, or a missing `OS/2` table, do not trigger conversion.
+    /// An explicit [`Self::with_type3`] opt-in is preserved.
     /// See [`Self::with_type3`] for rendering behavior and limitations.
-    pub fn with_type3_if_restricted(mut self) -> Self {
-        if self.has_restricted_license() {
-            self.force_type3 = true;
-        }
-        self
+    pub fn with_type3_if_restricted(self) -> Self {
+        self.with_restricted_font_policy(RestrictedFontPolicy::ConvertToType3)
+    }
+
+    pub(crate) fn rejects_native_embedding(&self) -> bool {
+        self.restricted_font_policy == RestrictedFontPolicy::RejectNativeEmbedding
+            && self.has_restricted_license()
     }
 
     pub(crate) fn has_restricted_license(&self) -> bool {
@@ -242,6 +288,8 @@ impl Font {
 
     pub(crate) fn force_type3(&self) -> bool {
         self.force_type3
+            || (self.restricted_font_policy == RestrictedFontPolicy::ConvertToType3
+                && self.has_restricted_license())
     }
 
     pub(crate) fn postscript_name(&self) -> Option<&str> {
@@ -369,6 +417,7 @@ impl Debug for Font {
             .field("postscript_name", &self.postscript_name())
             .field("index", &self.index())
             .field("force_type3", &self.force_type3)
+            .field("restricted_font_policy", &self.restricted_font_policy)
             .finish_non_exhaustive()
     }
 }

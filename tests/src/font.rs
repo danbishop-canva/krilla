@@ -1,3 +1,5 @@
+mod restricted_policy;
+
 mod bitmap {
     use krilla::color::rgb;
     use krilla::geom::{PathBuilder, Point, Rect};
@@ -624,7 +626,7 @@ mod type3 {
 
     // Modify only in-memory copies of the test fonts, keeping their checksums
     // valid so fonts with different permissions also have distinct identities.
-    fn font_with_fs_type(data: &krilla::Data, fs_type: Option<u16>) -> Font {
+    pub(super) fn font_with_fs_type(data: &krilla::Data, fs_type: Option<u16>) -> Font {
         fn checksum(data: &[u8]) -> u32 {
             data.chunks(4).fold(0u32, |sum, chunk| {
                 let mut bytes = [0; 4];
@@ -684,13 +686,15 @@ mod type3 {
                 let conditional = font.clone().with_type3_if_restricted();
                 assert_eq!(
                     conditional,
-                    font.clone().with_type3(restricted),
+                    font.clone().with_restricted_font_policy(
+                        krilla::text::RestrictedFontPolicy::ConvertToType3,
+                    ),
                     "{flags:?}"
                 );
                 // The conditional helper preserves an explicit opt-in.
                 assert_eq!(
                     font.clone().with_type3(true).with_type3_if_restricted(),
-                    font.clone().with_type3(true),
+                    font.clone().with_type3_if_restricted().with_type3(true),
                 );
                 let pdf = outline_document(conditional, false);
                 if restricted {
@@ -804,8 +808,35 @@ mod type3 {
             page.finish();
             document.finish().unwrap()
         };
-        // The automatic fallback must match explicitly outlined rendering exactly.
-        assert_eq!(render(true, false), render(false, true));
+        let automatic = render(true, false);
+        let explicit = render(false, true);
+        let automatic_text = std::str::from_utf8(&automatic).unwrap();
+        assert_eq!(automatic_text.matches("/ActualText (Ag)").count(), 3);
+        assert!(!automatic_text.contains("/FontFile"));
+        // Only the replacement-text wrappers should differ in the page stream.
+        let stream = |pdf: &[u8]| {
+            let text = std::str::from_utf8(pdf).unwrap();
+            text.split("stream\n")
+                .nth(1)
+                .unwrap()
+                .split("endstream")
+                .next()
+                .unwrap()
+                .lines()
+                .filter(|line| {
+                    !line.contains("/ActualText")
+                        && !line.contains("/Span <<")
+                        && !line.contains(">> BDC")
+                        && line.trim() != "EMC"
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert_eq!(stream(&automatic), stream(&explicit));
+        if crate::STORE.is_some() {
+            crate::write_snapshot_to_store("font_type3_complex_paints", &automatic);
+            crate::write_snapshot_to_store("font_type3_complex_paints_paths", &explicit);
+        }
     }
 
     #[snapshot(settings_1)]

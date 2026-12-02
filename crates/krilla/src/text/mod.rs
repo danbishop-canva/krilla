@@ -9,6 +9,30 @@
 //! Even better is the fact that you do not need to take care of choosing the right
 //! table for drawing glyphs: All you need to do is to provide the [`Font`] object with
 //! an appropriate index.
+//!
+//! # Restricted font embedding
+//!
+//! Use [`Font::with_restricted_font_policy`] to choose how a font with restricted
+//! embedding permissions (`OS/2.fsType & 0xF == 2`) is handled. The default is
+//! [`RestrictedFontPolicy::FollowValidation`], preserving the usual behavior:
+//!
+//! | Policy | No validators | Strict PDF/UA | Relaxed PDF/UA |
+//! | --- | --- | --- | --- |
+//! | `FollowValidation` | Native embedding | Validation error | Native embedding, reported violation, no PDF/UA identification |
+//! | `RejectNativeEmbedding` | Hard error | Hard error | Hard error |
+//! | `ConvertToType3` | Type 3 | Type 3 | Type 3 |
+//!
+//! PDF/A validation follows the same policy, and all other conformance checks
+//! remain active. Successful conversion alone does not establish conformance:
+//! the document still needs appropriate tagging, metadata, and other required
+//! properties. Relaxed export retains identification only for validators that pass.
+//!
+//! [`Font::with_type3_if_restricted`] selects `ConvertToType3`.
+//! [`Font::with_type3(true)`](Font::with_type3) converts all outline fonts, including
+//! unrestricted ones, and takes precedence over native embedding policies.
+//! Rejection occurs only when writing a native font program, so unused fonts
+//! and explicitly outlined text do not fail. These options control serialization;
+//! callers remain responsible for permissions to use or convert their fonts.
 
 use std::collections::HashMap;
 use std::fmt::Debug;

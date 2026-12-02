@@ -25,6 +25,11 @@ pub type KrillaResult<T> = Result<T, KrillaError>;
 pub enum KrillaError {
     /// An error while attempting to embed a font.
     Font(Font, String),
+    /// A font's [`RestrictedFontPolicy::RejectNativeEmbedding`] policy prohibited
+    /// embedding its native program. This error also applies to relaxed export.
+    ///
+    /// [`RestrictedFontPolicy::RejectNativeEmbedding`]: crate::text::RestrictedFontPolicy::RejectNativeEmbedding
+    RestrictedFontEmbedding(Font),
     /// A list of validation errors. Can only occur if you configure a validator in
     /// the [`SerializeSettings`] and export with [`Document::finish`].
     ///
@@ -71,6 +76,16 @@ impl Display for KrillaError {
             KrillaError::Font(font, message) => match font.postscript_name() {
                 Some(name) => write!(f, "failed to embed font {name}: {message}"),
                 None => write!(f, "failed to embed font: {message}"),
+            },
+            KrillaError::RestrictedFontEmbedding(font) => match font.postscript_name() {
+                Some(name) => write!(
+                    f,
+                    "native embedding of restricted font {name} is prohibited by its policy"
+                ),
+                None => write!(
+                    f,
+                    "native embedding of a restricted font is prohibited by its policy"
+                ),
             },
             KrillaError::Validation(errors) => {
                 let count = errors.len();
