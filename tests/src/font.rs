@@ -622,6 +622,140 @@ mod type3 {
         }
     }
 
+    // Modify only in-memory copies of the test fonts, keeping their checksums
+    // valid so fonts with different permissions also have distinct identities.
+    fn font_with_fs_type(data: &krilla::Data, fs_type: Option<u16>) -> Font {
+        fn checksum(data: &[u8]) -> u32 {
+            data.chunks(4).fold(0u32, |sum, chunk| {
+                let mut bytes = [0; 4];
+                bytes[..chunk.len()].copy_from_slice(chunk);
+                sum.wrapping_add(u32::from_be_bytes(bytes))
+            })
+        }
+
+        let font = skrifa::FontRef::new(data.as_ref()).unwrap();
+        let records = font.table_directory().table_records();
+        let (index, os2) = records
+            .iter()
+            .enumerate()
+            .find(|(_, record)| record.tag() == skrifa::Tag::new(b"OS/2"))
+            .unwrap();
+        let head = records
+            .iter()
+            .find(|record| record.tag() == skrifa::Tag::new(b"head"))
+            .unwrap();
+        let head_offset = head.offset() as usize;
+        let offset = os2.offset() as usize;
+        let length = os2.length() as usize;
+        let record_offset = 12 + index * 16;
+        let mut bytes = data.as_ref().to_vec();
+        if let Some(fs_type) = fs_type {
+            bytes[offset + 8..offset + 10].copy_from_slice(&fs_type.to_be_bytes());
+            let sum = checksum(&bytes[offset..offset + length]);
+            bytes[record_offset + 4..record_offset + 8].copy_from_slice(&sum.to_be_bytes());
+        } else {
+            // Hide OS/2 under an unknown tag while retaining table order.
+            bytes[record_offset..record_offset + 4].copy_from_slice(b"OS/3");
+        }
+        bytes[head_offset + 8..head_offset + 12].fill(0);
+        let adjustment = 0xB1B0_AFBAu32.wrapping_sub(checksum(&bytes));
+        bytes[head_offset + 8..head_offset + 12].copy_from_slice(&adjustment.to_be_bytes());
+        Font::new(bytes.into(), 0).unwrap()
+    }
+
+    #[test]
+    fn font_type3_if_restricted_flags() {
+        for data in [&*crate::NOTO_SANS, &*crate::LATIN_MODERN_ROMAN] {
+            for (flags, restricted) in [
+                (Some(0), false),
+                (Some(2), true),
+                (Some(4), false),
+                (Some(8), false),
+                (Some(6), false),
+                (Some(10), false),
+                (Some(14), false),
+                (Some(0x102), true),
+                (Some(0x202), true),
+                (Some(0x100), false),
+                (Some(0x200), false),
+                (None, false),
+            ] {
+                let font = font_with_fs_type(data, flags);
+                let conditional = font.clone().with_type3_if_restricted();
+                assert_eq!(
+                    conditional,
+                    font.clone().with_type3(restricted),
+                    "{flags:?}"
+                );
+                // The conditional helper preserves an explicit opt-in.
+                assert_eq!(
+                    font.clone().with_type3(true).with_type3_if_restricted(),
+                    font.clone().with_type3(true),
+                );
+                let pdf = outline_document(conditional, false);
+                if restricted {
+                    assert_outline_font(&pdf);
+                } else {
+                    let pdf = std::str::from_utf8(&pdf).unwrap();
+                    assert!(pdf.contains("/FontFile"), "{flags:?}");
+                    assert!(!pdf.contains("/Subtype /Type3"), "{flags:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn font_type3_if_restricted_validation() {
+        use krilla::configure::ValidationError;
+        use krilla::Document;
+
+        let document = |fonts: &[Font]| {
+            let mut document = Document::new_with(crate::settings_19());
+            document.set_metadata(crate::metadata_1());
+            let mut page = document.start_page();
+            let mut surface = page.surface();
+            surface.set_fill(Some(crate::blue_fill(1.0)));
+            for (index, font) in fonts.iter().enumerate() {
+                surface.draw_text(
+                    Point::from_xy(20.0, 50.0 + index as f32 * 50.0),
+                    font.clone(),
+                    36.0,
+                    "Ag Ag",
+                    false,
+                    TextDirection::Auto,
+                );
+            }
+            surface.finish();
+            page.finish();
+            document
+        };
+
+        for data in [&*crate::NOTO_SANS, &*crate::LATIN_MODERN_ROMAN] {
+            let restricted = font_with_fs_type(data, Some(2));
+            assert_eq!(
+                crate::validation_errors(document(&[restricted.clone()]).finish()),
+                vec![ValidationError::RestrictedLicense(restricted.clone())],
+            );
+            let conditional = restricted.with_type3_if_restricted();
+            let pdf = document(&[conditional.clone()]).finish().unwrap();
+            let pdf = String::from_utf8_lossy(&pdf);
+            assert!(pdf.contains("/Subtype /Type3"));
+            assert!(!pdf.contains("/FontFile"));
+
+            let unrestricted = font_with_fs_type(data, Some(0)).with_type3_if_restricted();
+            for fonts in [
+                [conditional.clone(), unrestricted.clone()],
+                [unrestricted, conditional],
+            ] {
+                let pdf = document(&fonts).finish().unwrap();
+                let pdf = String::from_utf8_lossy(&pdf);
+                assert_eq!(pdf.matches("/Subtype /Type3").count(), 1);
+                assert_eq!(pdf.matches("/Subtype /Type0").count(), 1);
+                assert_eq!(pdf.matches("/FontFile").count(), 1);
+            }
+        }
+    }
+
     #[test]
     fn font_type3_outline_complex_paints() {
         use krilla::paint::{Fill, LinearGradient, Stroke};

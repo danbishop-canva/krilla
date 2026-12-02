@@ -217,6 +217,29 @@ impl Font {
         self
     }
 
+    /// Enable Type 3 conversion if this font has restricted embedding permissions.
+    ///
+    /// This uses the same `OS/2.fsType & 0xF == 2` check as font embedding
+    /// validation. Other permission flags, or a missing `OS/2` table, leave the
+    /// current setting unchanged, including an explicit [`Self::with_type3`] override.
+    /// See [`Self::with_type3`] for rendering behavior and limitations.
+    pub fn with_type3_if_restricted(mut self) -> Self {
+        if self.has_restricted_license() {
+            self.force_type3 = true;
+        }
+        self
+    }
+
+    pub(crate) fn has_restricted_license(&self) -> bool {
+        // The embedding permission bits are intended to be mutually exclusive.
+        // For fonts with multiple bits set, use the least restrictive permission:
+        // restricted embedding applies only when the permission subfield is 2.
+        // Mask the subfield so unrelated flags do not change this decision.
+        self.font_ref()
+            .os2()
+            .is_ok_and(|os2| os2.fs_type() & 0xF == 2)
+    }
+
     pub(crate) fn force_type3(&self) -> bool {
         self.force_type3
     }
