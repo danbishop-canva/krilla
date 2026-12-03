@@ -250,6 +250,58 @@ fn restricted_font_policy_identity_and_replacement() {
 }
 
 #[test]
+fn unrestricted_fonts_share_identity_across_policies() {
+    for data in [
+        &*crate::NOTO_SANS,
+        &*crate::LATIN_MODERN_ROMAN,
+        &*crate::NOTO_SANS_VAR,
+        &*crate::CANTARELL_VAR,
+    ] {
+        for flags in [
+            None,
+            Some(0),
+            Some(4),
+            Some(8),
+            Some(6),
+            Some(10),
+            Some(14),
+            Some(0x100),
+            Some(0x200),
+        ] {
+            let native = font_with_fs_type(data, flags);
+            let mut fonts = [
+                native.clone(),
+                native.clone().with_type3_if_restricted(),
+                native
+                    .clone()
+                    .with_restricted_font_policy(RestrictedFontPolicy::RejectNativeEmbedding),
+            ];
+            let baseline = document(Configuration::default(), &vec![native.clone(); 3], false)
+                .finish()
+                .unwrap();
+            // Each policy gets a turn as the first registered instance.
+            for _ in 0..fonts.len() {
+                let pdf = document(Configuration::default(), &fonts, false)
+                    .finish()
+                    .unwrap();
+                let text = String::from_utf8_lossy(&pdf);
+                assert_eq!(text.matches("/Subtype /Type0").count(), 1);
+                assert_eq!(text.matches("/FontFile").count(), 1);
+                assert!(!text.contains("/Subtype /Type3"));
+                // This also checks that subset names and resource identifiers
+                // remain identical to the default-policy output.
+                assert_eq!(pdf, baseline);
+                fonts.rotate_left(1);
+            }
+            assert_eq!(
+                fonts.iter().collect::<std::collections::HashSet<_>>().len(),
+                1
+            );
+        }
+    }
+}
+
+#[test]
 fn restricted_font_rejection_flags() {
     for data in [&*crate::NOTO_SANS, &*crate::LATIN_MODERN_ROMAN] {
         for flags in [

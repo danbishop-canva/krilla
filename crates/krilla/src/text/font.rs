@@ -229,7 +229,9 @@ impl Font {
     ///
     /// Defaults to [`RestrictedFontPolicy::FollowValidation`]. The policy belongs
     /// to the returned font; other clones keep their existing policy. Fonts without
-    /// restricted embedding permissions keep their existing rendering behavior.
+    /// restricted embedding permissions normalize to
+    /// [`RestrictedFontPolicy::FollowValidation`], preserving their identity and
+    /// existing rendering behavior.
     ///
     /// [`RestrictedFontPolicy::ConvertToType3`] converts restricted TrueType and CFF
     /// outline glyphs to Type 3 fonts instead of embedding their font programs.
@@ -244,7 +246,13 @@ impl Font {
     /// a viewer that supports `ActualText` on graphics; Poppler does not.
     /// Explicitly outlined text is unaffected.
     pub fn with_restricted_font_policy(mut self, policy: RestrictedFontPolicy) -> Self {
-        self.restricted_font_policy = policy;
+        // Font data is immutable, so normalize once here rather than making
+        // equality and hashing inspect the permission flags on every lookup.
+        self.restricted_font_policy = if self.has_restricted_license() {
+            policy
+        } else {
+            RestrictedFontPolicy::FollowValidation
+        };
         self
     }
 
