@@ -326,7 +326,7 @@ impl<'a> Surface<'a> {
         let context_color = self.context_color();
         // Type 3 text rendering modes and complex paints are inconsistent across
         // viewers. Keep their appearance by drawing these runs directly as paths.
-        let type3_needs_paths = font.force_type3()
+        let type3_needs_paths = font.uses_type3_outlines()
             && (self.stroke.is_some()
                 || self
                     .fill

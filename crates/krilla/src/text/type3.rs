@@ -156,7 +156,7 @@ impl Type3Font {
             .enumerate()
             .map(|(index, glyph)| {
                 let mut content = sc.new_content();
-                if self.font.force_type3() && should_outline(&self.font, glyph.glyph_id) {
+                if self.font.uses_type3_outlines() && should_outline(&self.font, glyph.glyph_id) {
                     // Shape glyphs inherit the caller's fill, preserving the original
                     // color space rather than converting CMYK or spot colors to RGB.
                     let path = glyph_path(self.font.clone(), glyph.glyph_id);

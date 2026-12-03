@@ -191,7 +191,7 @@ fn restricted_font_policy_validation_matrix() {
 }
 
 #[test]
-fn restricted_font_policy_identity_and_precedence() {
+fn restricted_font_policy_identity_and_replacement() {
     use RestrictedFontPolicy::*;
     for data in [&*crate::NOTO_SANS, &*crate::LATIN_MODERN_ROMAN] {
         let native = font_with_fs_type(data, Some(2));
@@ -236,37 +236,11 @@ fn restricted_font_policy_identity_and_precedence() {
             assert_eq!(text.matches("/Subtype /Type3").count(), 1);
             assert_eq!(text.matches("/FontFile").count(), 1);
         }
-        // Both builder orders preserve an explicit Type 3 opt-in, while disabling
-        // it restores rejection. Disabling it does not disable the separate policy.
-        for font in [
-            reject.clone().with_type3(true),
-            native
-                .clone()
-                .with_type3(true)
-                .with_restricted_font_policy(RejectNativeEmbedding),
-        ] {
-            assert_representation(
-                &document(Configuration::default(), &[font.clone()], false)
-                    .finish()
-                    .unwrap(),
-                true,
-            );
-            assert_eq!(
-                document(Configuration::default(), &[font.with_type3(false)], false)
-                    .finish()
-                    .unwrap_err(),
-                KrillaError::RestrictedFontEmbedding(reject.clone())
-            );
-        }
-        assert_representation(
-            &document(
-                Configuration::default(),
-                &[converted.with_type3(false)],
-                false,
-            )
-            .finish()
-            .unwrap(),
-            true,
+        // Replacing the policy switches between conversion and rejection.
+        assert_eq!(reject.clone().with_type3_if_restricted(), converted);
+        assert_eq!(
+            converted.with_restricted_font_policy(RejectNativeEmbedding),
+            reject
         );
         // Holding a rejected font has no effect if the document does not use it.
         document(Configuration::default(), &[], false)

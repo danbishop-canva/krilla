@@ -28,8 +28,7 @@
 //! properties. Relaxed export retains identification only for validators that pass.
 //!
 //! [`Font::with_type3_if_restricted`] selects `ConvertToType3`.
-//! [`Font::with_type3(true)`](Font::with_type3) converts all outline fonts, including
-//! unrestricted ones, and takes precedence over native embedding policies.
+//! Fonts without restricted embedding permissions keep their existing rendering behavior.
 //! Rejection occurs only when writing a native font program, so unused fonts
 //! and explicitly outlined text do not fail. These options control serialization;
 //! callers remain responsible for permissions to use or convert their fonts.
@@ -150,7 +149,7 @@ impl FontContainer {
         {
             // We already know whether this glyph uses a CID or Type3 glyph.
             e.clone()
-        } else if !self.font.force_type3() && should_outline(&self.font, glyph.glyph_id) {
+        } else if !self.font.uses_type3_outlines() && should_outline(&self.font, glyph.glyph_id) {
             let cid = self.cid_font.add_glyph(glyph.glyph_id);
             let res = (self.cid_font.identifier(), PDFGlyph::Cid(cid));
             self.cid_cache.insert(glyph.glyph_id.to_u32(), res.clone());

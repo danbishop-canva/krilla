@@ -546,8 +546,8 @@ mod type3 {
 
     #[test]
     fn font_type3_outline_ttf() {
-        let font = Font::new(crate::NOTO_SANS.clone(), 0).unwrap();
-        let pdf = outline_document(font.clone().with_type3(true), false);
+        let font = font_with_fs_type(&crate::NOTO_SANS, Some(2));
+        let pdf = outline_document(font.clone().with_type3_if_restricted(), false);
         assert_outline_font(&pdf);
         if crate::STORE.is_some() {
             crate::write_snapshot_to_store(
@@ -560,8 +560,8 @@ mod type3 {
 
     #[test]
     fn font_type3_outline_cff() {
-        let font = Font::new(crate::LATIN_MODERN_ROMAN.clone(), 0).unwrap();
-        let pdf = outline_document(font.clone().with_type3(true), false);
+        let font = font_with_fs_type(&crate::LATIN_MODERN_ROMAN, Some(2));
+        let pdf = outline_document(font.clone().with_type3_if_restricted(), false);
         assert_outline_font(&pdf);
         if crate::STORE.is_some() {
             crate::write_snapshot_to_store(
@@ -576,8 +576,9 @@ mod type3 {
     fn font_type3_outline_variable() {
         use krilla::text::Tag;
         for data in [crate::NOTO_SANS_VAR.clone(), crate::CANTARELL_VAR.clone()] {
+            let data = data_with_fs_type(&data, Some(2));
             let font = Font::new_variable(data, 0, &[(Tag::new(b"wght"), 700.0)]).unwrap();
-            assert_outline_font(&outline_document(font.with_type3(true), false));
+            assert_outline_font(&outline_document(font.with_type3_if_restricted(), false));
         }
     }
 
@@ -586,10 +587,15 @@ mod type3 {
         use krilla::Document;
 
         for data in [crate::NOTO_SANS.clone(), crate::LATIN_MODERN_ROMAN.clone()] {
-            let normal = Font::new(data, 0).unwrap();
-            let type3 = normal.clone().with_type3(true);
+            let normal = font_with_fs_type(&data, Some(2));
+            let type3 = normal.clone().with_type3_if_restricted();
             assert_ne!(normal, type3);
-            assert_eq!(normal, type3.clone().with_type3(false));
+            assert_eq!(
+                normal,
+                type3.clone().with_restricted_font_policy(
+                    krilla::text::RestrictedFontPolicy::FollowValidation
+                )
+            );
             assert_eq!(type3, type3.clone());
 
             // Register each mode first in turn to catch cache collisions between
@@ -627,6 +633,10 @@ mod type3 {
     // Modify only in-memory copies of the test fonts, keeping their checksums
     // valid so fonts with different permissions also have distinct identities.
     pub(super) fn font_with_fs_type(data: &krilla::Data, fs_type: Option<u16>) -> Font {
+        Font::new(data_with_fs_type(data, fs_type), 0).unwrap()
+    }
+
+    fn data_with_fs_type(data: &krilla::Data, fs_type: Option<u16>) -> krilla::Data {
         fn checksum(data: &[u8]) -> u32 {
             data.chunks(4).fold(0u32, |sum, chunk| {
                 let mut bytes = [0; 4];
@@ -662,7 +672,7 @@ mod type3 {
         bytes[head_offset + 8..head_offset + 12].fill(0);
         let adjustment = 0xB1B0_AFBAu32.wrapping_sub(checksum(&bytes));
         bytes[head_offset + 8..head_offset + 12].copy_from_slice(&adjustment.to_be_bytes());
-        Font::new(bytes.into(), 0).unwrap()
+        bytes.into()
     }
 
     #[test]
@@ -690,11 +700,6 @@ mod type3 {
                         krilla::text::RestrictedFontPolicy::ConvertToType3,
                     ),
                     "{flags:?}"
-                );
-                // The conditional helper preserves an explicit opt-in.
-                assert_eq!(
-                    font.clone().with_type3(true).with_type3_if_restricted(),
-                    font.clone().with_type3_if_restricted().with_type3(true),
                 );
                 let pdf = outline_document(conditional, false);
                 if restricted {
@@ -765,13 +770,12 @@ mod type3 {
         use krilla::paint::{Fill, LinearGradient, Stroke};
         use krilla::Document;
 
-        let render = |force_type3, outlined| {
+        let render = |policy, outlined| {
             let mut document = Document::new_with(crate::settings_1());
             let mut page = document.start_page();
             let mut surface = page.surface();
-            let font = Font::new(crate::NOTO_SANS.clone(), 0)
-                .unwrap()
-                .with_type3(force_type3);
+            let font =
+                font_with_fs_type(&crate::NOTO_SANS, Some(2)).with_restricted_font_policy(policy);
             for index in 0..3 {
                 surface.set_fill(if index == 2 {
                     None
@@ -808,8 +812,8 @@ mod type3 {
             page.finish();
             document.finish().unwrap()
         };
-        let automatic = render(true, false);
-        let explicit = render(false, true);
+        let automatic = render(krilla::text::RestrictedFontPolicy::ConvertToType3, false);
+        let explicit = render(krilla::text::RestrictedFontPolicy::FollowValidation, true);
         let automatic_text = std::str::from_utf8(&automatic).unwrap();
         assert_eq!(automatic_text.matches("/ActualText (Ag)").count(), 3);
         assert!(!automatic_text.contains("/FontFile"));

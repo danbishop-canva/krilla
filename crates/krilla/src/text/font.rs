@@ -119,7 +119,8 @@ pub enum RestrictedFontPolicy {
     /// [`Document::finish_relaxed`]: crate::Document::finish_relaxed
     RejectNativeEmbedding,
     /// Convert restricted fonts' outline glyphs to Type 3, independently of the
-    /// configured validators. See [`Font::with_type3`] for rendering behavior.
+    /// configured validators. See [`Font::with_restricted_font_policy`] for
+    /// rendering behavior.
     ConvertToType3,
 }
 
@@ -131,7 +132,6 @@ pub enum RestrictedFontPolicy {
 #[derive(Clone, Eq, PartialEq)]
 pub struct Font {
     inner: Arc<Prehashed<Repr>>,
-    force_type3: bool,
     restricted_font_policy: RestrictedFontPolicy,
 }
 
@@ -139,10 +139,7 @@ impl Hash for Font {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.inner.hash(state);
         // Keep default font hashes (and subset names) stable while separating
-        // Type 3 instances in font and resource caches.
-        if self.force_type3 {
-            true.hash(state);
-        }
+        // policies in font and resource caches.
         if self.restricted_font_policy != RestrictedFontPolicy::FollowValidation {
             self.restricted_font_policy.hash(state);
         }
@@ -224,15 +221,20 @@ impl Font {
                 font_ref_yoke,
                 font_info,
             })),
-            force_type3: false,
             restricted_font_policy: RestrictedFontPolicy::default(),
         })
     }
 
-    /// Convert this font's TrueType and CFF outline glyphs to Type 3 fonts instead of embedding
-    /// their font programs. Defaults to `false`.
+    /// Set the policy for native embedding of restricted fonts.
     ///
-    /// Filled glyphs inherit the current color, including grayscale, RGB, CMYK,
+    /// Defaults to [`RestrictedFontPolicy::FollowValidation`]. The policy belongs
+    /// to the returned font; other clones keep their existing policy. Fonts without
+    /// restricted embedding permissions keep their existing rendering behavior.
+    ///
+    /// [`RestrictedFontPolicy::ConvertToType3`] converts restricted TrueType and CFF
+    /// outline glyphs to Type 3 fonts instead of embedding their font programs.
+    ///
+    /// Converted glyphs inherit the current fill color, including grayscale, RGB, CMYK,
     /// and Separation colors, and retain their Unicode mappings. Color glyphs
     /// keep their existing rendering behavior. Font hinting is not preserved.
     ///
@@ -241,20 +243,6 @@ impl Font {
     /// carry replacement text through `ActualText`. Search and selection require
     /// a viewer that supports `ActualText` on graphics; Poppler does not.
     /// Explicitly outlined text is unaffected.
-    ///
-    /// The setting belongs to the returned font. Other clones keep their existing
-    /// setting, so the same font data can use both embedding modes in one document.
-    pub fn with_type3(mut self, enabled: bool) -> Self {
-        self.force_type3 = enabled;
-        self
-    }
-
-    /// Set the policy for native embedding of restricted fonts.
-    ///
-    /// Defaults to [`RestrictedFontPolicy::FollowValidation`]. The policy belongs
-    /// to the returned font; other clones keep their existing policy. An explicit
-    /// [`Self::with_type3(true)`](Self::with_type3) still converts all outline
-    /// glyphs, regardless of this policy, so no native embedding is attempted.
     pub fn with_restricted_font_policy(mut self, policy: RestrictedFontPolicy) -> Self {
         self.restricted_font_policy = policy;
         self
@@ -265,8 +253,7 @@ impl Font {
     /// This uses the same `OS/2.fsType & 0xF == 2` check as font embedding
     /// validation. Equivalent to setting [`RestrictedFontPolicy::ConvertToType3`].
     /// Other permission flags, or a missing `OS/2` table, do not trigger conversion.
-    /// An explicit [`Self::with_type3`] opt-in is preserved.
-    /// See [`Self::with_type3`] for rendering behavior and limitations.
+    /// See [`Self::with_restricted_font_policy`] for rendering behavior and limitations.
     pub fn with_type3_if_restricted(self) -> Self {
         self.with_restricted_font_policy(RestrictedFontPolicy::ConvertToType3)
     }
@@ -286,10 +273,9 @@ impl Font {
             .is_ok_and(|os2| os2.fs_type() & 0xF == 2)
     }
 
-    pub(crate) fn force_type3(&self) -> bool {
-        self.force_type3
-            || (self.restricted_font_policy == RestrictedFontPolicy::ConvertToType3
-                && self.has_restricted_license())
+    pub(crate) fn uses_type3_outlines(&self) -> bool {
+        self.restricted_font_policy == RestrictedFontPolicy::ConvertToType3
+            && self.has_restricted_license()
     }
 
     pub(crate) fn postscript_name(&self) -> Option<&str> {
@@ -416,7 +402,6 @@ impl Debug for Font {
         f.debug_struct("Font")
             .field("postscript_name", &self.postscript_name())
             .field("index", &self.index())
-            .field("force_type3", &self.force_type3)
             .field("restricted_font_policy", &self.restricted_font_policy)
             .finish_non_exhaustive()
     }
