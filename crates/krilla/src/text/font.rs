@@ -98,13 +98,53 @@ impl StandardFont {
     }
 }
 
+/// How to handle a font whose `OS/2.fsType & 0xF == 2` indicates restricted embedding.
+///
+/// This only controls how krilla writes font data. It does not determine whether
+/// your font license permits embedding or converting glyph outlines.
+#[derive(Debug, Copy, Clone, Default, Eq, PartialEq, Hash)]
+pub enum RestrictedFontPolicy {
+    /// Follow the configured validators. Native embedding is allowed without a
+    /// validator. With PDF/A or PDF/UA validation, it produces a
+    /// [`ValidationError::RestrictedLicense`]. Relaxed export reports that
+    /// violation and omits the affected conformance identification.
+    ///
+    /// [`ValidationError::RestrictedLicense`]: crate::configure::ValidationError::RestrictedLicense
+    #[default]
+    FollowValidation,
+    /// Fail if krilla would embed the restricted font's native program, even
+    /// without a validator or when using [`Document::finish_relaxed`]. Loading
+    /// the font, leaving it unused, and drawing its outlines are still allowed.
+    ///
+    /// [`Document::finish_relaxed`]: crate::Document::finish_relaxed
+    RejectNativeEmbedding,
+    /// Convert restricted fonts' outline glyphs to Type 3, independently of the
+    /// configured validators. See [`Font::with_restricted_font_policy`] for
+    /// rendering behavior.
+    ConvertToType3,
+}
+
 /// An OpenType font. Can be a TrueType, OpenType font or a TrueType collection.
 /// It holds a reference to the underlying data as well as some basic information
 /// about the font.
 ///
 /// Cloning and hashing this type is cheap.
-#[derive(Clone, Hash, Eq, PartialEq)]
-pub struct Font(Arc<Prehashed<Repr>>);
+#[derive(Clone, Eq, PartialEq)]
+pub struct Font {
+    inner: Arc<Prehashed<Repr>>,
+    restricted_font_policy: RestrictedFontPolicy,
+}
+
+impl Hash for Font {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.inner.hash(state);
+        // Keep default font hashes (and subset names) stable while separating
+        // policies in font and resource caches.
+        if self.restricted_font_policy != RestrictedFontPolicy::FollowValidation {
+            self.restricted_font_policy.hash(state);
+        }
+    }
+}
 
 impl Font {
     /// Create a new font from some data. If you want to create a variable font at a specific
@@ -175,20 +215,84 @@ impl Font {
             },
         );
 
-        Some(Font(Arc::new(Prehashed::new(Repr {
-            font_data: data,
-            font_ref_yoke,
-            font_info,
-        }))))
+        Some(Font {
+            inner: Arc::new(Prehashed::new(Repr {
+                font_data: data,
+                font_ref_yoke,
+                font_info,
+            })),
+            restricted_font_policy: RestrictedFontPolicy::default(),
+        })
+    }
+
+    /// Set the policy for native embedding of restricted fonts.
+    ///
+    /// Defaults to [`RestrictedFontPolicy::FollowValidation`]. The policy belongs
+    /// to the returned font; other clones keep their existing policy. Fonts without
+    /// restricted embedding permissions normalize to
+    /// [`RestrictedFontPolicy::FollowValidation`], preserving their identity and
+    /// existing rendering behavior.
+    ///
+    /// [`RestrictedFontPolicy::ConvertToType3`] converts restricted TrueType and CFF
+    /// outline glyphs to Type 3 fonts instead of embedding their font programs.
+    ///
+    /// Converted glyphs inherit the current fill color, including grayscale, RGB, CMYK,
+    /// and Separation colors, and retain their Unicode mappings. Color glyphs
+    /// keep their existing rendering behavior. Font hinting is not preserved.
+    ///
+    /// Gradients, patterns, and stroked text are drawn as paths because support
+    /// for these paints on Type 3 text varies between PDF viewers. Those paths
+    /// carry replacement text through `ActualText`. Search and selection require
+    /// a viewer that supports `ActualText` on graphics; Poppler does not.
+    /// Explicitly outlined text is unaffected.
+    pub fn with_restricted_font_policy(mut self, policy: RestrictedFontPolicy) -> Self {
+        // Font data is immutable, so normalize once here rather than making
+        // equality and hashing inspect the permission flags on every lookup.
+        self.restricted_font_policy = if self.has_restricted_license() {
+            policy
+        } else {
+            RestrictedFontPolicy::FollowValidation
+        };
+        self
+    }
+
+    /// Enable Type 3 conversion if this font has restricted embedding permissions.
+    ///
+    /// This uses the same `OS/2.fsType & 0xF == 2` check as font embedding
+    /// validation. Equivalent to setting [`RestrictedFontPolicy::ConvertToType3`].
+    /// Other permission flags, or a missing `OS/2` table, do not trigger conversion.
+    /// See [`Self::with_restricted_font_policy`] for rendering behavior and limitations.
+    pub fn with_type3_if_restricted(self) -> Self {
+        self.with_restricted_font_policy(RestrictedFontPolicy::ConvertToType3)
+    }
+
+    pub(crate) fn rejects_native_embedding(&self) -> bool {
+        self.restricted_font_policy == RestrictedFontPolicy::RejectNativeEmbedding
+            && self.has_restricted_license()
+    }
+
+    pub(crate) fn has_restricted_license(&self) -> bool {
+        // The embedding permission bits are intended to be mutually exclusive.
+        // For fonts with multiple bits set, use the least restrictive permission:
+        // restricted embedding applies only when the permission subfield is 2.
+        // Mask the subfield so unrelated flags do not change this decision.
+        self.font_ref()
+            .os2()
+            .is_ok_and(|os2| os2.fs_type() & 0xF == 2)
+    }
+
+    pub(crate) fn uses_type3_outlines(&self) -> bool {
+        self.restricted_font_policy == RestrictedFontPolicy::ConvertToType3
+            && self.has_restricted_license()
     }
 
     pub(crate) fn postscript_name(&self) -> Option<&str> {
-        self.0.font_info.postscript_name.as_deref()
+        self.inner.font_info.postscript_name.as_deref()
     }
 
     #[cfg(feature = "raster-images")]
     pub(crate) fn is_apple_color_emoji(&self) -> bool {
-        self.0.font_info.is_apple_color_emoji
+        self.inner.font_info.is_apple_color_emoji
     }
 
     /// Return the index of the font.
@@ -197,77 +301,77 @@ impl Font {
     }
 
     pub(crate) fn font_info(&self) -> Arc<FontInfo> {
-        self.0.font_info.clone()
+        self.inner.font_info.clone()
     }
 
     pub(crate) fn variation_coordinates(&self) -> &[(Tag, FiniteF32)] {
-        &self.0.font_info.var_coords
+        &self.inner.font_info.var_coords
     }
 
     pub(crate) fn cap_height(&self) -> Option<f32> {
-        self.0.font_info.cap_height.map(|n| n.get())
+        self.inner.font_info.cap_height.map(|n| n.get())
     }
 
     pub(crate) fn ascent(&self) -> f32 {
-        self.0.font_info.ascent.get()
+        self.inner.font_info.ascent.get()
     }
 
     pub(crate) fn weight(&self) -> f32 {
-        self.0.font_info.weight.get()
+        self.inner.font_info.weight.get()
     }
 
     pub(crate) fn stretch(&self) -> f32 {
-        self.0.font_info.stretch.get()
+        self.inner.font_info.stretch.get()
     }
 
     pub(crate) fn descent(&self) -> f32 {
-        self.0.font_info.descent.get()
+        self.inner.font_info.descent.get()
     }
 
     pub(crate) fn num_glyphs(&self) -> u32 {
-        self.0.font_info.num_glyphs
+        self.inner.font_info.num_glyphs
     }
 
     pub(crate) fn is_monospaced(&self) -> bool {
-        self.0.font_info.is_monospaced
+        self.inner.font_info.is_monospaced
     }
 
     pub(crate) fn italic_angle(&self) -> f32 {
-        self.0.font_info.italic_angle.get()
+        self.inner.font_info.italic_angle.get()
     }
 
     /// The units per em of the font.
     pub fn units_per_em(&self) -> f32 {
-        self.0.font_info.units_per_em as f32
+        self.inner.font_info.units_per_em as f32
     }
 
     pub(crate) fn bbox(&self) -> Rect {
-        self.0.font_info.global_bbox
+        self.inner.font_info.global_bbox
     }
 
     pub(crate) fn location_ref(&self) -> LocationRef<'_> {
-        (&self.0.font_info.location).into()
+        (&self.inner.font_info.location).into()
     }
 
     pub(crate) fn font_ref(&self) -> &FontRef<'_> {
-        &self.0.font_ref_yoke.get().font_ref
+        &self.inner.font_ref_yoke.get().font_ref
     }
 
     #[cfg(feature = "simple-text")]
     pub(crate) fn shaper(&self) -> &Shaper<'_> {
-        &self.0.font_ref_yoke.get().shaper
+        &self.inner.font_ref_yoke.get().shaper
     }
 
     pub(crate) fn glyph_metrics(&self) -> &GlyphMetrics<'_> {
-        &self.0.font_ref_yoke.get().glyph_metrics
+        &self.inner.font_ref_yoke.get().glyph_metrics
     }
 
     pub(crate) fn outline_glyphs(&self) -> &OutlineGlyphCollection<'_> {
-        &self.0.font_ref_yoke.get().outline_glyphs
+        &self.inner.font_ref_yoke.get().outline_glyphs
     }
 
     pub(crate) fn font_data(&self) -> Data {
-        self.0.font_data.clone()
+        self.inner.font_data.clone()
     }
 
     #[inline]
@@ -306,6 +410,7 @@ impl Debug for Font {
         f.debug_struct("Font")
             .field("postscript_name", &self.postscript_name())
             .field("index", &self.index())
+            .field("restricted_font_policy", &self.restricted_font_policy)
             .finish_non_exhaustive()
     }
 }
@@ -329,7 +434,7 @@ impl Deref for YokeData {
 
 /// `FontInfo` holds basic information about the font which is necessary
 /// to distinguish a `Font` object from others. The `Hash` implementation
-/// of the `Font` struct solely depends on its `FontInfo` object. The reason
+/// of the underlying font data depends on its `FontInfo` object. The reason
 /// we do this is to avoid hashing the whole font, which can be dozens of megabytes.
 /// Instead, we parse the most basic information as well as additional distinguishing
 /// information, such as the font name and the checksum, and has this instead.

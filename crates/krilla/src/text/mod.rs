@@ -9,6 +9,29 @@
 //! Even better is the fact that you do not need to take care of choosing the right
 //! table for drawing glyphs: All you need to do is to provide the [`Font`] object with
 //! an appropriate index.
+//!
+//! # Restricted font embedding
+//!
+//! Use [`Font::with_restricted_font_policy`] to choose how a font with restricted
+//! embedding permissions (`OS/2.fsType & 0xF == 2`) is handled. The default is
+//! [`RestrictedFontPolicy::FollowValidation`], preserving the usual behavior:
+//!
+//! | Policy | No validators | Strict PDF/UA | Relaxed PDF/UA |
+//! | --- | --- | --- | --- |
+//! | `FollowValidation` | Native embedding | Validation error | Native embedding, reported violation, no PDF/UA identification |
+//! | `RejectNativeEmbedding` | Hard error | Hard error | Hard error |
+//! | `ConvertToType3` | Type 3 | Type 3 | Type 3 |
+//!
+//! PDF/A validation follows the same policy, and all other conformance checks
+//! remain active. Successful conversion alone does not establish conformance:
+//! the document still needs appropriate tagging, metadata, and other required
+//! properties. Relaxed export retains identification only for validators that pass.
+//!
+//! [`Font::with_type3_if_restricted`] selects `ConvertToType3`.
+//! Fonts without restricted embedding permissions keep their existing rendering behavior.
+//! Rejection occurs only when writing a native font program, so unused fonts
+//! and explicitly outlined text do not fail. These options control serialization;
+//! callers remain responsible for permissions to use or convert their fonts.
 
 use std::collections::HashMap;
 use std::fmt::Debug;
@@ -126,7 +149,7 @@ impl FontContainer {
         {
             // We already know whether this glyph uses a CID or Type3 glyph.
             e.clone()
-        } else if should_outline(&self.font, glyph.glyph_id) {
+        } else if !self.font.uses_type3_outlines() && should_outline(&self.font, glyph.glyph_id) {
             let cid = self.cid_font.add_glyph(glyph.glyph_id);
             let res = (self.cid_font.identifier(), PDFGlyph::Cid(cid));
             self.cid_cache.insert(glyph.glyph_id.to_u32(), res.clone());
