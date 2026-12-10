@@ -909,6 +909,7 @@ pub fn default() -> SerializeSettings {
 
 pub fn settings_1() -> SerializeSettings {
     SerializeSettings {
+        convert_restricted_fonts_to_type3: false,
         pretty: true,
         ascii_compatible: true,
         compress_content_streams: false,
@@ -918,6 +919,13 @@ pub fn settings_1() -> SerializeSettings {
         enable_tagging: true,
         configuration: Configuration::default(),
         render_svg_glyph_fn: render_svg_glyph,
+    }
+}
+
+pub fn settings_restricted_type3() -> SerializeSettings {
+    SerializeSettings {
+        convert_restricted_fonts_to_type3: true,
+        ..settings_1()
     }
 }
 
