@@ -172,6 +172,8 @@ pub(crate) fn convert_stroke(
 /// Convert a usvg `BlendMode` into a krilla `BlendMode`.
 pub(crate) fn convert_blend_mode(blend_mode: &usvg::BlendMode) -> BlendMode {
     match blend_mode {
+        // PDF has no additive blend mode. Fall back to normal compositing.
+        usvg::BlendMode::PlusLighter => BlendMode::Normal,
         usvg::BlendMode::Normal => BlendMode::Normal,
         usvg::BlendMode::Multiply => BlendMode::Multiply,
         usvg::BlendMode::Screen => BlendMode::Screen,

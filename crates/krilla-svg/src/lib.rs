@@ -10,15 +10,13 @@ to PDF.
 #![deny(missing_docs)]
 
 use std::io::Read;
-use std::sync::Arc;
 
-use fontdb::Database;
 use krilla::color::rgb;
 use krilla::geom::{Rect, Size, Transform};
 use krilla::paint::FillRule;
 use krilla::surface::Surface;
 use krilla::text::GlyphId;
-use usvg::{fontdb, roxmltree, Node, Tree};
+use usvg::{roxmltree, Node, Tree};
 
 /// Re-export of `usvg`.
 pub use usvg;
@@ -94,27 +92,26 @@ struct ProcessContext<'a> {
 }
 
 impl<'a> ProcessContext<'a> {
-    fn new(tree_fontdb: &'a mut Database, svg_settings: SvgSettings) -> Self {
+    fn new(tree: &'a Tree, svg_settings: SvgSettings) -> Self {
         Self {
-            fonts: Fonts::new(tree_fontdb),
+            fonts: Fonts::new(tree),
             svg_settings,
         }
     }
 }
 
 pub(crate) fn render_tree(tree: &Tree, svg_settings: SvgSettings, surface: &mut Surface) {
-    let mut db = tree.fontdb().clone();
-    let mut fc = ProcessContext::new(Arc::make_mut(&mut db), svg_settings);
+    let mut fc = ProcessContext::new(tree, svg_settings);
     group::render(tree.root(), surface, &mut fc);
 }
 
 pub(crate) fn render_node(
     node: &Node,
-    mut tree_fontdb: Arc<Database>,
+    tree: &Tree,
     svg_settings: SvgSettings,
     surface: &mut Surface,
 ) {
-    let mut fc = ProcessContext::new(Arc::make_mut(&mut tree_fontdb), svg_settings);
+    let mut fc = ProcessContext::new(tree, svg_settings);
     group::render_node(node, surface, &mut fc);
 }
 
@@ -159,7 +156,7 @@ pub fn render_svg_glyph(
         default_size,
         ..Default::default()
     };
-    let tree = Tree::from_xmltree(&document, &opts).ok()?;
+    let tree = Tree::from_xmltree(&document, &opts, &usvg::Resolvers::default()).ok()?;
 
     let apply_scale = default_size != tree.size() && has_viewbox;
 
@@ -178,7 +175,7 @@ pub fn render_svg_glyph(
     }
 
     if let Some(node) = tree.node_by_id(&format!("glyph{}", glyph.to_u32())) {
-        render_node(node, tree.fontdb().clone(), settings, surface)
+        render_node(node, &tree, settings, surface)
     } else {
         // Twitter Color Emoji SVGs contain the glyph ID on the root element, which isn't saved by
         // usvg. So in this case, we simply draw the whole document.

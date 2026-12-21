@@ -841,17 +841,19 @@ pub fn square_stream(mut stream_builder: StreamBuilder, fill: Fill) -> Stream {
     stream_builder.finish()
 }
 
-pub static FONTDB: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
-    let mut fontdb = fontdb::Database::new();
-    fontdb.load_fonts_dir(ASSETS_PATH.join("svg_fonts"));
+pub static FONT_RESOLVER: LazyLock<usvg::FontdbResolver> = LazyLock::new(|| {
+    usvg::FontdbResolver::new(|| {
+        let mut fontdb = fontdb::Database::new();
+        fontdb.load_fonts_dir(ASSETS_PATH.join("svg_fonts"));
 
-    fontdb.set_serif_family("Noto Serif");
-    fontdb.set_sans_serif_family("Noto Sans");
-    fontdb.set_cursive_family("Yellowtail");
-    fontdb.set_fantasy_family("Sedgwick Ave Display");
-    fontdb.set_monospace_family("Noto Mono");
+        fontdb.set_serif_family("Noto Serif");
+        fontdb.set_sans_serif_family("Noto Sans");
+        fontdb.set_cursive_family("Yellowtail");
+        fontdb.set_fantasy_family("Sedgwick Ave Display");
+        fontdb.set_monospace_family("Noto Mono");
 
-    Arc::new(fontdb)
+        fontdb
+    })
 });
 
 #[cfg(feature = "visreg")]
@@ -862,8 +864,9 @@ pub(crate) fn svg_impl(name: &str, renderer: Backend, ignore_renderer: bool) {
     let data = std::fs::read(&svg_path).unwrap();
     let tree = usvg::Tree::from_data(
         &data,
-        &usvg::Options {
-            fontdb: FONTDB.clone(),
+        &usvg::Options::default(),
+        &usvg::Resolvers {
+            font: &*FONT_RESOLVER,
             ..Default::default()
         },
     )
